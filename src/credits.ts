@@ -95,10 +95,11 @@ export async function fetchCredits(fresh = false): Promise<CreditSnapshot | unde
 	return creditsInflight;
 }
 
+/** Powerline status format: used of total, then percent left. */
 export function creditsStatusText(s: CreditSnapshot | undefined): string | undefined {
 	const p = s?.premium;
 	if (!p) return undefined;
-	return `credits: ${Math.round(p.percentRemaining)}% left (${p.remaining.toLocaleString("en-US")}/${p.entitlement.toLocaleString("en-US")})`;
+	return `${p.used.toLocaleString("en-US")}/${p.entitlement.toLocaleString("en-US")} · ${Math.round(p.percentRemaining)}% left`;
 }
 
 export function creditsReport(s: CreditSnapshot): string {
@@ -117,9 +118,23 @@ export function creditsReport(s: CreditSnapshot): string {
 	return lines.join("\n");
 }
 
-/** Best-effort footer refresh after billed turns; fire-and-forget at call sites. */
-export async function refreshCreditsStatus(): Promise<void> {
+/** True for the Copilot providers whose usage bills against the credit allowance. */
+export function isCopilotModel(model: { provider?: string } | undefined): boolean {
+	return typeof model?.provider === "string" && model.provider.startsWith("github-copilot");
+}
+
+/**
+ * Best-effort status refresh, gated on the active model: Copilot models show
+ * the credit status in the bar; other models clear it so the powerline
+ * `copilot-credits` custom item hides (dollars stay meaningful there).
+ * Fire-and-forget at call sites; never throws into the host.
+ */
+export async function refreshCreditsStatus(model?: { provider?: string }): Promise<void> {
 	if (config.credits === false) return;
+	if (model && !isCopilotModel(model)) {
+		ui.status?.("copilot-credits", undefined);
+		return;
+	}
 	try {
 		const snap = await fetchCredits();
 		const text = creditsStatusText(snap);

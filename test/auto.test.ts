@@ -1980,7 +1980,7 @@ describe("Credit usage", () => {
 		expect(quotaRequests[0].headers.get("User-Agent")).toBe("GitHubCopilotCLI/1.0.109");
 		expect(quotaRequests[0].headers.get("Copilot-Integration-Id")).toBe("copilot-cli");
 		expect(quotaRequests[0].headers.get("X-GitHub-Api-Version")).toBe("2025-04-01");
-		expect(setStatus).toHaveBeenCalledWith("copilot-credits", "credits: 93% left (27,978/30,000)");
+		expect(setStatus).toHaveBeenCalledWith("copilot-credits", "2,022/30,000 · 93% left");
 		expect(notify).toHaveBeenCalledWith(expect.stringContaining("Copilot plan: business"), "info");
 		expect(notify).toHaveBeenCalledWith(expect.stringContaining("Credits used: 2,022 of 30,000 (93% left)"), "info");
 		expect(notify).toHaveBeenCalledWith(expect.stringContaining("Credits remaining: 27,978 (overage permitted)"), "info");
@@ -2000,7 +2000,23 @@ describe("Credit usage", () => {
 		const ext = await loadExtension();
 		const setStatus = vi.fn();
 		await ext.handlers.get("session_start")!({}, { sessionManager: { getSessionId: () => "credits" }, ui: { notify: vi.fn(), setStatus }, model: undefined });
-		await vi.waitFor(() => expect(setStatus).toHaveBeenCalledWith("copilot-credits", "credits: 93% left (27,978/30,000)"));
+		await vi.waitFor(() => expect(setStatus).toHaveBeenCalledWith("copilot-credits", "2,022/30,000 · 93% left"));
+	});
+
+	it("clears the status and skips the fetch when a non-Copilot model is selected", async () => {
+		writeAuthWithOAuth();
+		writeCreditsConfig({}); // fresh config dir: credits status enabled
+		const ext = await loadExtension();
+		const setStatus = vi.fn();
+		const openrouterModel = { provider: "openrouter", id: "openai/gpt-5.6-luna" } as never;
+		await ext.handlers.get("model_select")!({ model: openrouterModel }, { sessionManager: { getSessionId: () => "credits-gate" }, ui: { notify: vi.fn(), setStatus } });
+		await new Promise(resolve => setTimeout(resolve, 25));
+		expect(setStatus).toHaveBeenCalledWith("copilot-credits", undefined);
+		expect(quotaRequests).toHaveLength(0);
+		// Switching back to a Copilot model restores the status.
+		const copilotModel = { provider: "github-copilot-auto", id: "auto-balance" } as never;
+		await ext.handlers.get("model_select")!({ model: copilotModel }, { sessionManager: { getSessionId: () => "credits-gate" }, ui: { notify: vi.fn(), setStatus } });
+		await vi.waitFor(() => expect(setStatus).toHaveBeenCalledWith("copilot-credits", "2,022/30,000 · 93% left"));
 	});
 
 	it("skips the footer status when disabled in config", async () => {

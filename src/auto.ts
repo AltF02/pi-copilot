@@ -820,7 +820,7 @@ function streamRouted(model: Model<Api>, context: Context, options: SimpleStream
 			// assume its token works for arbitrary catalog models or retry without it.
 			const inner = delegateStream(target, context, options, auth.token, decision.sessionToken, fusion);
 			for await (const event of inner) push(event);
-			void refreshCreditsStatus();
+			void refreshCreditsStatus(target);
 			out.end();
 		} catch (e) {
 			await fail(e instanceof Error ? e.message : String(e));
@@ -1039,7 +1039,7 @@ function streamPlannedFusion(model: Model<Api>, context: Context, options: Simpl
 			if (event.type === "done") { ok = true; stopReason = event.message.stopReason; }
 			if (event.type === "error") ok = false;
 		}
-		void refreshCreditsStatus();
+		void refreshCreditsStatus(model);
 		return { ok, stopReason };
 	};
 

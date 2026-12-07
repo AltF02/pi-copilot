@@ -66,9 +66,14 @@ const clearPowerbarRoute = (model?: Model<Api>) => {
 	pi.on("session_start", (_e, ctx) => {
 		clearPowerbarRoute(ctx.model);
 		capture(ctx as never);
-		void refreshCreditsStatus();
+		void refreshCreditsStatus(ctx.model);
 	});
-	pi.on("model_select", async (event) => clearPowerbarRoute(event.model));
+	pi.on("model_select", async (event, ctx) => {
+		clearPowerbarRoute(event.model);
+		capture(ctx as never);
+		// Copilot models show the credit status; others clear it (powerline hides it).
+		void refreshCreditsStatus(event.model);
+	});
 	pi.on("session_shutdown", async () => { powerbarRoute = undefined; });
 
 	// Auto/Fusion models, then their conversation-scoped handlers.

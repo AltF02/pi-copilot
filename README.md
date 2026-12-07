@@ -461,12 +461,33 @@ Create `~/.pi/agent/pi-copilot.json` (all fields optional):
 
 ## Credit usage
 
-The footer shows the account's remaining premium-interaction credits, refreshed
-at session start and after billed turns:
+The status bar shows the account's premium-interaction credits, refreshed at
+session start, on model switches and after billed turns — only while a
+Copilot model (`github-copilot*`) is active; other models clear it:
 
 ```text
-credits: 93% left (27,978/30,000)
+⚑ 2,022/30,000 · 93% left | Auto (balance)
 ```
+
+### Powerline integration (pi-powerline-footer)
+
+To show the credits inside the powerline bar instead of the extension-status
+row, map the `copilot-credits` status key as a custom item in
+`~/.pi/agent/settings.json`:
+
+```json
+{
+  "powerline": {
+    "customItems": [
+      { "id": "credits", "statusKey": "copilot-credits", "position": "left", "prefix": "⚑ " }
+    ]
+  }
+}
+```
+
+`hideWhenMissing` defaults to true, so the segment hides itself on non-Copilot
+models, and `excludeFromExtensionStatuses` defaults to true, so the row below
+the bar doesn't repeat it. The dollar cost segment stays untouched.
 
 `/copilot-credits` fetches a fresh snapshot and reports the full breakdown —
 plan, credits used of entitlement, remaining, overage, chat/completions status
