@@ -177,8 +177,10 @@ the cadence: such routes anchor every turn. A non-empty `hydra_rl_multi_turn`
 object in a router response (never observed) also makes the extension anchor
 every turn; it is never echoed back. Not reproduced: an extra `gpt-5.4-nano`
 request the native client sent without a route token on later turns, which is
-not part of routing. Native traces used the Copilot CLI's client
-identity; this extension uses pi's existing `vscode-chat` identity.
+not part of routing. The extension presents the native Copilot CLI's client
+identity (`copilot/<ver>` user agent, `copilot-developer-cli` integration id) —
+the same identity the native traces used; set `"client": "vscode"` in the
+config file for the previous VS Code Copilot Chat profile (`vscode-chat`).
 
 ## Copilot Fusion High and Max (experimental, opt-in)
 
@@ -423,6 +425,12 @@ Create `~/.pi/agent/github-copilot-auto.json` (all fields optional):
   // ("fast" is VS Code's internal inline-chat tier; usable but not recommended.)
   "tier": "balance",
 
+  // Client identity on Copilot API calls:
+  // "cli" (default) — the native GitHub Copilot CLI profile
+  //   (copilot/<ver> user agent, copilot-developer-cli integration id).
+  // "vscode" — the VS Code Copilot Chat profile (vscode-chat).
+  "client": "cli",
+
   // Opt in to the Fusion High/Max review in RPC hosts (e.g. T3 Code):
   // "ask" (fix dialog), "always" or "never" run the repair. Unset: review skipped in RPC.
   "rpcFix": "ask",
@@ -437,6 +445,7 @@ Create `~/.pi/agent/github-copilot-auto.json` (all fields optional):
 | `contextWindow` | number | Context window advertised for the `auto` entries (default 200000). |
 | `maxTokens` | number | Max output tokens advertised for the `auto` entries (default 64000). |
 | `tier` | string | Default tier for the bare `auto` model (default `balance`; legacy `balanced` accepted). |
+| `client` | string | Client identity on Copilot API calls: `cli` (native Copilot CLI, default) or `vscode` (VS Code Copilot Chat). |
 | `rpcFix` | string | Opt in to the review in RPC hosts: `ask` shows the fix dialog, `always` runs the repair, `never` keeps the draft. Use `always` or `never` for unattended runs. Unset: no review in RPC. |
 | `debug` | boolean | Enable the debug log. |
 

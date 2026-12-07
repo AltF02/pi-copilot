@@ -238,7 +238,7 @@ describe("Fusion Standard entitlement discovery", () => {
 		expect(metaRequests).toHaveLength(1);
 		expect(metaRequests[0]).toMatchObject({ url: `${baseUrl}/meta`, method: "GET", body: undefined });
 		expect(metaRequests[0].headers.get("Authorization")).toBe("Bearer test-access-token");
-		expect(metaRequests[0].headers.get("Copilot-Integration-Id")).toBe("vscode-chat");
+		expect(metaRequests[0].headers.get("Copilot-Integration-Id")).toBe("copilot-developer-cli");
 		expect(metaRequests[0].headers.get("X-GitHub-Api-Version")).toBe("2026-09-21");
 		expect(metaRequests[0].headers.has("Copilot-Session-Token")).toBe(false);
 		expect(requests).toHaveLength(0);
@@ -1820,14 +1820,21 @@ describe("Auto request attribution contract", () => {
 		expect(chat.body.model).toBe(id);
 		expect(chat.headers.get("Copilot-Session-Token")).toBe("test-auto-token-1");
 		expect(chat.headers.get("Authorization")).toBe("Bearer test-access-token");
-		for (const key of ["User-Agent", "Editor-Version", "Editor-Plugin-Version", "Copilot-Integration-Id", "X-GitHub-Api-Version", "VScode-SessionId", "VScode-MachineId", "Editor-Device-Id"]) {
+		for (const key of ["User-Agent", "Copilot-Integration-Id", "Sec-Fetch-Mode", "X-GitHub-Api-Version", "X-Client-Session-Id"]) {
 			expect(chat.headers.get(key)).toBe(router.headers.get(key));
 		}
+		expect(chat.headers.get("User-Agent")).toMatch(/^copilot\/1\.\d+\.\d+ \(client\/sdk (linux|darwin|win32) v\d+\.\d+\.\d+\) term\/unknown$/);
+		expect(chat.headers.get("Copilot-Integration-Id")).toBe("copilot-developer-cli");
+		// The pi catalog stamps VS Code editor headers on github-copilot models;
+		// the CLI profile must strip them again.
+		expect(chat.headers.has("Editor-Version")).toBe(false);
+		expect(chat.headers.has("Editor-Plugin-Version")).toBe(false);
 		expect(chat.headers.get("X-Initiator")).toBe("user");
-		expect(chat.headers.get("OpenAI-Intent")).toBe("conversation-edits");
-		expect(chat.headers.get("X-Interaction-Type")).toBe("conversation");
+		expect(chat.headers.get("OpenAI-Intent")).toBe("conversation-agent");
+		expect(chat.headers.get("X-Interaction-Type")).toBe("conversation-user");
 		expect(chat.headers.get("X-Request-Id")).toMatch(/[0-9a-f-]{36}/);
 		expect(chat.headers.get("X-Agent-Task-Id")).toBe(chat.headers.get("X-Request-Id"));
+		expect(chat.headers.get("X-Interaction-Id")).toBe(chat.headers.get("X-Request-Id"));
 		expect(chat.headers.get("x-test-custom")).toBe("kept");
 		expect(finalMessage(events)).toMatchObject({ provider: "github-copilot-auto", model: "auto-balance", stopReason: "error" });
 	});

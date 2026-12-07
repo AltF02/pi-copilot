@@ -40,6 +40,7 @@
  *     "contextWindow": 200000,
  *     "maxTokens": 64000,
  *     "tier": "balance",
+ *     "client": "cli",
  *     "debug": false
  *   }
  */
@@ -102,18 +103,78 @@ function normalizeTier(value: unknown): AutoModeTier | undefined {
 	return (AUTO_MODE_TIERS as readonly string[]).includes(tier) ? tier as AutoModeTier : undefined;
 }
 
-// Identity headers VS Code stamps on the gated auto-mode CAPI calls. pi already
-// sends Copilot-Integration-Id: vscode-chat (the gate); these add the rest.
-const COPILOT_BASE_HEADERS = {
-	"User-Agent": "GitHubCopilotChat/0.67.0",
+// Client identity presented to the Copilot API.
+//
+// "cli" (default) — the native GitHub Copilot CLI: `copilot/<ver>` user agent
+// and `copilot-developer-cli` integration id, as captured from the CLI's own
+// requests (it is built on the OpenAI Stainless-generated JS SDK, so the
+// x-stainless-* fingerprint family rides along from the OpenAI client below).
+// Verified end-to-end against POST /auto, GET /meta, POST /model/fusion and the
+// /responses chat endpoint with a business-seat token: router decisions, Fusion
+// tier discovery, plan minting and session-token billing all answer exactly as
+// they do for VS Code. Token exchange against api.github.com instead uses the
+// CLI's GitHub-app identity (`GitHubCopilotCLI/<ver>` + `copilot-cli`).
+// "vscode" — the previous VS Code Copilot Chat profile (`vscode-chat`), which
+// pi's built-in provider also uses.
+const COPILOT_CLI_VERSION = "1.0.109";
+const COPILOT_VSCODE_VERSION = "0.67.0";
+
+/** Per-profile identity headers, keyed by Copilot API surface. */
+type ClientProfile = {
+	/** Headers on api.*.githubcopilot.com calls (router, chat, meta). */
+	api: Record<string, string>;
+	/** Headers on api.github.com copilot_internal calls (token exchange). */
+	github: Record<string, string>;
+	/** Correlation ids constant for the process, re-sent on every call. */
+	session: Record<string, string>;
+	/** Chat-request extras added by delegateStream. */
+	chat: Record<string, string>;
+	/** Mint an X-Interaction-Id per chat request (the CLI correlates turns). */
+	chatInteractionId: boolean;
+};
+
+const VSCODE_API_HEADERS = {
+	"User-Agent": `GitHubCopilotChat/${COPILOT_VSCODE_VERSION}`,
 	"Editor-Version": "vscode/1.139.0",
-	"Editor-Plugin-Version": "copilot-chat/0.67.0",
+	"Editor-Plugin-Version": `copilot-chat/${COPILOT_VSCODE_VERSION}`,
 	"Copilot-Integration-Id": "vscode-chat",
-} as const;
+};
 
 const VSCODE_SESSION_ID = `${randomUUID()}${Date.now()}`;
 const VSCODE_MACHINE_ID = randomUUID().replace(/-/g, "");
 const VSCODE_DEVICE_ID = randomUUID();
+const CLI_SESSION_ID = randomUUID();
+
+const CLIENT_PROFILES: Record<"cli" | "vscode", ClientProfile> = {
+	// Captured native Copilot CLI request on the inference API:
+	//   user-agent: copilot/1.0.25 (client/sdk win32 v22.19.0) term/unknown
+	//   copilot-integration-id: copilot-developer-cli
+	cli: {
+		api: {
+			"User-Agent": `copilot/${COPILOT_CLI_VERSION} (client/sdk ${process.platform} ${process.version}) term/unknown`,
+			"Copilot-Integration-Id": "copilot-developer-cli",
+			"Sec-Fetch-Mode": "cors",
+		},
+		github: {
+			"User-Agent": `GitHubCopilotCLI/${COPILOT_CLI_VERSION}`,
+			"Copilot-Integration-Id": "copilot-cli",
+		},
+		session: { "X-Client-Session-Id": CLI_SESSION_ID },
+		chat: { "OpenAI-Intent": "conversation-agent", "X-Interaction-Type": "conversation-user" },
+		chatInteractionId: true,
+	},
+	vscode: {
+		api: VSCODE_API_HEADERS,
+		github: VSCODE_API_HEADERS,
+		session: {
+			"VScode-SessionId": VSCODE_SESSION_ID,
+			"VScode-MachineId": VSCODE_MACHINE_ID,
+			"Editor-Device-Id": VSCODE_DEVICE_ID,
+		},
+		chat: { "OpenAI-Intent": "conversation-edits", "X-Interaction-Type": "conversation" },
+		chatInteractionId: false,
+	},
+};
 
 // ---------------------------------------------------------------------------
 // Config
@@ -124,6 +185,8 @@ type Config = {
 	maxTokens?: number;
 	/** Default routing tier for the bare `auto` model. Defaults to `balance`. */
 	tier?: AutoModeTier;
+	/** Client identity on Copilot API calls: the native Copilot CLI (default) or VS Code Copilot Chat. */
+	client?: "cli" | "vscode";
 	debug?: boolean;
 	/**
 	 * Opt in to the Fusion High/Max review in RPC hosts (e.g. T3 Code), where Escape cannot cancel it.
@@ -143,6 +206,7 @@ function loadConfig(): Config {
 
 const config = loadConfig();
 const defaultTier: AutoModeTier = normalizeTier(config.tier) ?? DEFAULT_TIER;
+const clientProfile: ClientProfile = CLIENT_PROFILES[config.client === "vscode" ? "vscode" : "cli"];
 
 // ---------------------------------------------------------------------------
 // File logger (keeps the TUI clean). Tail:
@@ -215,7 +279,7 @@ async function exchangeCopilotToken(refresh: string, enterpriseDomain?: string):
 	const domain = enterpriseDomain || "github.com";
 	const url = `https://api.${domain}/copilot_internal/v2/token`;
 	const res = await fetch(url, {
-		headers: { Accept: "application/json", Authorization: `Bearer ${refresh}`, ...COPILOT_BASE_HEADERS },
+		headers: { Accept: "application/json", Authorization: `Bearer ${refresh}`, ...clientProfile.github },
 		signal: AbortSignal.timeout(AUTO_TIMEOUT_MS),
 	}).catch((e) => {
 		log(`token exchange failed: ${String(e)}`);
@@ -272,10 +336,8 @@ function capiHeaders(token: string, sessionToken?: string): Record<string, strin
 		Authorization: `Bearer ${token}`,
 		"Content-Type": "application/json",
 		"X-GitHub-Api-Version": COPILOT_API_VERSION,
-		...COPILOT_BASE_HEADERS,
-		"VScode-SessionId": VSCODE_SESSION_ID,
-		"VScode-MachineId": VSCODE_MACHINE_ID,
-		"Editor-Device-Id": VSCODE_DEVICE_ID,
+		...clientProfile.api,
+		...clientProfile.session,
 	};
 	if (sessionToken) headers["Copilot-Session-Token"] = sessionToken;
 	return headers;
@@ -919,20 +981,26 @@ function delegateStream(
 	// identity to known AND synthesized models, not just the router request.
 	const headers = new Headers(target.headers);
 	for (const [key, value] of Object.entries(options?.headers ?? {})) headers.set(key, value);
-	for (const [key, value] of Object.entries(COPILOT_BASE_HEADERS)) headers.set(key, value);
+	for (const [key, value] of Object.entries(clientProfile.api)) headers.set(key, value);
+	for (const [key, value] of Object.entries(clientProfile.session)) headers.set(key, value);
+	// The pi catalog stamps VS Code editor headers on github-copilot models; drop
+	// any identity field this profile does not itself declare so the two client
+	// profiles never leak into each other's requests.
+	for (const key of ["Editor-Version", "Editor-Plugin-Version", "VScode-SessionId", "VScode-MachineId", "Editor-Device-Id", "X-Client-Session-Id"]) {
+		if (!(key in clientProfile.api) && !(key in clientProfile.session)) headers.delete(key);
+	}
 	headers.set("X-GitHub-Api-Version", COPILOT_API_VERSION);
-	headers.set("VScode-SessionId", VSCODE_SESSION_ID);
-	headers.set("VScode-MachineId", VSCODE_MACHINE_ID);
-	headers.set("Editor-Device-Id", VSCODE_DEVICE_ID);
 	headers.set("Copilot-Session-Token", sessionToken);
 	headers.set("Authorization", `Bearer ${token}`);
-	// Match VS Code's chat network correlation headers. These are client-generated
-	// request IDs; no secret or persisted VS Code state is implied.
+	// Chat network correlation headers, as observed from each client: one
+	// client-generated request id per call; the CLI additionally correlates the
+	// conversation interaction. X-Initiator is left to pi-ai, which sends
+	// user/agent depending on the turn.
 	const requestId = randomUUID();
 	headers.set("X-Request-Id", requestId);
 	headers.set("X-Agent-Task-Id", requestId);
-	headers.set("X-Interaction-Type", "conversation");
-	headers.set("OpenAI-Intent", "conversation-edits");
+	if (clientProfile.chatInteractionId) headers.set("X-Interaction-Id", requestId);
+	for (const [key, value] of Object.entries(clientProfile.chat)) headers.set(key, value);
 	// All catalog headers are now in options; avoid duplicate case variants when
 	// the provider merges model.headers again. Keep provider/id concrete on wire.
 	target = { ...target, headers: undefined };
