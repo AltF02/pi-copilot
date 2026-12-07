@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getModels, type Api, type AssistantMessage, type AssistantMessageEvent, type Context, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { asAutoEvent, asFusionEvent, restoreAutoContext, restoreFusionContext } from "../auto-identity.js";
+import { asAutoEvent, asFusionEvent, restoreAutoContext, restoreFusionContext } from "../src/message-identity.js";
 
 // Never read the developer's credentials/config or call a real Copilot endpoint.
 const home = vi.hoisted(() => ({ dir: "/nonexistent-copilot-auto-test-home" }));
@@ -1143,10 +1143,10 @@ describe("Fusion High and Max (server-authored plans)", () => {
 		}
 
 		function writeConfig(config: object) {
-			const dir = mkdtempSync(path.join(tmpdir(), "copilot-auto-home-"));
+			const dir = mkdtempSync(path.join(tmpdir(), "pi-copilot-home-"));
 			tempDirs.push(dir);
 			mkdirSync(path.join(dir, ".pi", "agent"), { recursive: true });
-			writeFileSync(path.join(dir, ".pi", "agent", "github-copilot-auto.json"), JSON.stringify(config));
+			writeFileSync(path.join(dir, ".pi", "agent", "pi-copilot.json"), JSON.stringify(config));
 			home.dir = dir;
 		}
 		// Like pi's RPC host: dialogs work, onTerminalInput is a no-op.
@@ -1962,10 +1962,10 @@ describe("Credit usage", () => {
 		authFile.extra = { refresh: "gho_test_oauth" };
 	}
 	function writeCreditsConfig(config: object) {
-		const dir = mkdtempSync(path.join(tmpdir(), "copilot-auto-home-"));
+		const dir = mkdtempSync(path.join(tmpdir(), "pi-copilot-home-"));
 		tempDirs.push(dir);
 		mkdirSync(path.join(dir, ".pi", "agent"), { recursive: true });
-		writeFileSync(path.join(dir, ".pi", "agent", "github-copilot-auto.json"), JSON.stringify(config));
+		writeFileSync(path.join(dir, ".pi", "agent", "pi-copilot.json"), JSON.stringify(config));
 		home.dir = dir;
 	}
 

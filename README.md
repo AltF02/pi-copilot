@@ -1,11 +1,16 @@
-# pi-github-copilot-auto
+# pi-copilot
 
-Adds **`github-copilot-auto/auto`** models and opt-in **Copilot Fusion** models
-(`github-copilot-fusion/standard`, `/high`, `/max`) to [pi](https://github.com/earendil-works/pi).
-Auto follows GitHub Copilot's own server‑side auto model selection — the single‑call
-**AutoV2 router** (`POST /auto`). Fusion Standard uses the same router with the
-observed Fusion routing flags; Fusion High and Max use server-authored plans
-(`POST /model/fusion`).
+GitHub Copilot quality‑of‑life extensions for [pi](https://github.com/earendil-works/pi),
+one package of Copilot‑focused feature modules under `./src`:
+
+- **Auto/Fusion routing** (`src/auto.ts`) — adds **`github-copilot-auto/auto`** models
+  and opt-in **Copilot Fusion** models (`github-copilot-fusion/standard`, `/high`, `/max`).
+  Auto follows GitHub Copilot's own server‑side auto model selection — the single‑call
+  **AutoV2 router** (`POST /auto`). Fusion Standard uses the same router with the
+  observed Fusion routing flags; Fusion High and Max use server‑authored plans
+  (`POST /model/fusion`).
+- **Credit usage** (`src/credits.ts`) — remaining premium‑interaction credits in the
+  footer and the `/copilot-credits` command, read from GitHub's own quota endpoint.
 
 This started as a port of
 [opencode-github-copilot-auto-model](https://github.com/m0wer/opencode-github-copilot-auto-model)
@@ -274,13 +279,13 @@ native client and direct plan requests; they are not a published contract.
 ### 1) Install the package from GitHub
 
 ```bash
-pi install git:github.com/jgrumboe/pi-github-copilot-auto
+pi install git:github.com/AltF02/pi-copilot
 ```
 
 (Optional, project-local instead of global settings)
 
 ```bash
-pi install -l git:github.com/jgrumboe/pi-github-copilot-auto
+pi install -l git:github.com/AltF02/pi-copilot
 ```
 
 ### 2) Reload package resources
@@ -410,7 +415,7 @@ now includes newer models surfaced by `POST /auto`. Recent examples observed:
 
 ## Optional configuration
 
-Create `~/.pi/agent/github-copilot-auto.json` (all fields optional):
+Create `~/.pi/agent/pi-copilot.json` (all fields optional):
 
 ```jsonc
 {
@@ -487,11 +492,11 @@ keeps working.
 
 With `"debug": true`, decisions are appended to:
 
-- macOS/Linux: `~/.local/state/github-copilot-auto/plugin.log`
-- Windows: `%LOCALAPPDATA%\github-copilot-auto\plugin.log`
+- macOS/Linux: `~/.local/state/pi-copilot/plugin.log`
+- Windows: `%LOCALAPPDATA%\pi-copilot\plugin.log`
 
 ```sh
-tail -f ~/.local/state/github-copilot-auto/plugin.log
+tail -f ~/.local/state/pi-copilot/plugin.log
 ```
 
 A new `delegate: model=… api=… autoSessionToken=present` entry confirms that

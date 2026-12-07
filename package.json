@@ -1,20 +1,21 @@
 {
-  "name": "pi-github-copilot-auto",
-  "version": "0.5.0",
-  "description": "Adds separate GitHub Copilot Auto and opt-in Fusion Standard models to pi, using Copilot's server-side POST /auto router.",
+  "name": "pi-copilot",
+  "version": "0.6.0",
+  "description": "GitHub Copilot quality-of-life extensions for pi: Auto/Fusion server-routed models and credit usage.",
   "keywords": [
     "pi-package",
     "pi-extension",
     "github-copilot",
     "copilot-fusion",
     "copilot",
+    "auto-model",
     "ai"
   ],
   "license": "MIT",
   "type": "module",
   "files": [
     "index.ts",
-    "auto-identity.ts",
+    "src/*.ts",
     ".npmrc",
     "README.md",
     "LICENSE",
@@ -22,11 +23,11 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/jgrumboe/pi-github-copilot-auto.git"
+    "url": "https://github.com/AltF02/pi-copilot.git"
   },
-  "homepage": "https://github.com/jgrumboe/pi-github-copilot-auto#readme",
+  "homepage": "https://github.com/AltF02/pi-copilot#readme",
   "bugs": {
-    "url": "https://github.com/jgrumboe/pi-github-copilot-auto/issues"
+    "url": "https://github.com/AltF02/pi-copilot/issues"
   },
   "pi": {
     "extensions": [
