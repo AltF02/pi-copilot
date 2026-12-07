@@ -14,11 +14,13 @@ vi.mock("node:os", async (original) => ({
 	...await original<typeof import("node:os")>(),
 	homedir: () => home.dir,
 }));
+// Extra credential fields merged into the mocked auth.json content (e.g. a
+// refresh token for quota tests). expires stays per-call so tests that shift
+// the clock with vi.spyOn(Date, "now") keep the access token valid.
+const authFile = vi.hoisted(() => ({ extra: {} as Record<string, unknown> }));
 vi.mock("node:fs/promises", async (original) => ({
 	...await original<typeof import("node:fs/promises")>(),
-	readFile: vi.fn(async () => JSON.stringify({
-		"github-copilot": { access: "test-access-token", expires: Date.now() + 3600000 },
-	})),
+	readFile: vi.fn(async () => JSON.stringify({ "github-copilot": { access: "test-access-token", expires: Date.now() + 3600000, ...authFile.extra } })),
 }));
 
 type Stream = (model: Model<Api>, context: Context, options?: SimpleStreamOptions) => AsyncIterable<AssistantMessageEvent>;
@@ -41,6 +43,10 @@ let metaFailure: "network" | "json" | "timeout" | undefined;
 let metaRequests: { url: string; headers: Headers; method: string | undefined; body: RequestInit["body"] }[];
 let fetchMock: ReturnType<typeof vi.fn>;
 let requests: { url: string; headers: Headers; body: Record<string, any> }[];
+let quotaRequests: { headers: Headers }[];
+let quotaResponse: unknown;
+let quotaStatus: number;
+let commands: Map<string, { description?: string; handler: (args: string, ctx: unknown) => Promise<void> }>;
 let tempDirs: string[] = [];
 
 function nativeMessage(overrides: Partial<AssistantMessage> = {}): AssistantMessage {
@@ -62,6 +68,7 @@ async function loadExtension() {
 	};
 	await extension({
 		registerProvider: (id: string, config: { streamSimple: Stream; models: Model<Api>[] }) => { registrations.set(id, config); },
+		registerCommand: (name: string, options: { description?: string; handler: (args: string, ctx: unknown) => Promise<void> }) => { commands.set(name, options); },
 		on: (name: string, fn: Function) => handlers.set(name, fn),
 		getThinkingLevel: () => "medium",
 		events: { emit: powerbarEvents, on: onBus },
@@ -82,6 +89,7 @@ async function loadExtension() {
 		},
 		fusionModel: (id = "standard"): Model<Api> => ({ ...(fusion.models.find(m => m.id === id) ?? { ...fusion.models[0], id }), api: "openai-completions", provider: "github-copilot-fusion", baseUrl }) as Model<Api>,
 		handlers,
+		commands,
 	};
 }
 
@@ -139,6 +147,15 @@ function sseCompletion(endpoint: string, body: Record<string, any> = {}) {
 beforeEach(() => {
 	vi.resetModules();
 	home.dir = "/nonexistent-copilot-auto-test-home";
+	authFile.extra = {};
+	commands = new Map();
+	quotaRequests = [];
+	quotaResponse = { copilot_plan: "business", quota_reset_date: "2027-01-01", quota_snapshots: {
+		chat: { unlimited: true, percent_remaining: 100 },
+		completions: { unlimited: true, percent_remaining: 100 },
+		premium_interactions: { credits_used: 2022, entitlement: 30000, remaining: 27978, percent_remaining: 93.2, overage_permitted: true },
+	} };
+	quotaStatus = 200;
 	selectedId = "mai-code-1.1-flash";
 	autoResponse = undefined;
 	autoHook = undefined;
@@ -165,8 +182,13 @@ beforeEach(() => {
 					init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason), { once: true });
 				});
 			}
-			if (metaFailure === "json") return new Response("not JSON");
+				if (metaFailure === "json") return new Response("not JSON");
 			return Response.json(metaResponse, { status: metaStatus });
+		}
+		if (url === "https://api.github.com/copilot_internal/user") {
+			quotaRequests.push({ headers });
+			if (quotaStatus !== 200) return Response.json({}, { status: quotaStatus });
+			return Response.json(quotaResponse);
 		}
 		const body = JSON.parse(typeof init?.body === "string" ? init.body : input instanceof Request ? await input.text() : "{}");
 		requests.push({ url, headers, body });
@@ -1932,5 +1954,63 @@ describe("Auto request attribution contract", () => {
 		const events = await collect(ext.stream(ext.model("auto-efficiency"), prompt));
 		expect(requests).toHaveLength(1);
 		expect(finalMessage(events)).toMatchObject({ model: "auto-efficiency", provider: "github-copilot-auto", stopReason: "error" });
+	});
+});
+
+describe("Credit usage", () => {
+	function writeAuthWithOAuth() {
+		authFile.extra = { refresh: "gho_test_oauth" };
+	}
+	function writeCreditsConfig(config: object) {
+		const dir = mkdtempSync(path.join(tmpdir(), "copilot-auto-home-"));
+		tempDirs.push(dir);
+		mkdirSync(path.join(dir, ".pi", "agent"), { recursive: true });
+		writeFileSync(path.join(dir, ".pi", "agent", "github-copilot-auto.json"), JSON.stringify(config));
+		home.dir = dir;
+	}
+
+	it("/copilot-credits fetches with the OAuth token and reports the breakdown", async () => {
+		writeAuthWithOAuth();
+		const ext = await loadExtension();
+		const notify = vi.fn();
+		const setStatus = vi.fn();
+		await ext.commands.get("copilot-credits")!.handler("", { ui: { notify, setStatus }, hasUI: true } as never);
+		expect(quotaRequests).toHaveLength(1);
+		expect(quotaRequests[0].headers.get("Authorization")).toBe("Bearer gho_test_oauth");
+		expect(quotaRequests[0].headers.get("User-Agent")).toBe("GitHubCopilotCLI/1.0.109");
+		expect(quotaRequests[0].headers.get("Copilot-Integration-Id")).toBe("copilot-cli");
+		expect(quotaRequests[0].headers.get("X-GitHub-Api-Version")).toBe("2025-04-01");
+		expect(setStatus).toHaveBeenCalledWith("copilot-credits", "credits: 93% left (27,978/30,000)");
+		expect(notify).toHaveBeenCalledWith(expect.stringContaining("Copilot plan: business"), "info");
+		expect(notify).toHaveBeenCalledWith(expect.stringContaining("Credits used: 2,022 of 30,000 (93% left)"), "info");
+		expect(notify).toHaveBeenCalledWith(expect.stringContaining("Credits remaining: 27,978 (overage permitted)"), "info");
+		expect(notify).toHaveBeenCalledWith(expect.stringContaining("Allowance resets: 2027-01-01"), "info");
+	});
+
+	it("warns without network when no OAuth token is stored", async () => {
+		const ext = await loadExtension();
+		const notify = vi.fn();
+		await ext.commands.get("copilot-credits")!.handler("", { ui: { notify, setStatus: vi.fn() }, hasUI: true } as never);
+		expect(quotaRequests).toHaveLength(0);
+		expect(notify).toHaveBeenCalledWith(expect.stringContaining("unavailable"), "warning");
+	});
+
+	it("refreshes the footer status on session start", async () => {
+		writeAuthWithOAuth();
+		const ext = await loadExtension();
+		const setStatus = vi.fn();
+		await ext.handlers.get("session_start")!({}, { sessionManager: { getSessionId: () => "credits" }, ui: { notify: vi.fn(), setStatus }, model: undefined });
+		await vi.waitFor(() => expect(setStatus).toHaveBeenCalledWith("copilot-credits", "credits: 93% left (27,978/30,000)"));
+	});
+
+	it("skips the footer status when disabled in config", async () => {
+		writeAuthWithOAuth();
+		writeCreditsConfig({ credits: false });
+		const ext = await loadExtension();
+		const setStatus = vi.fn();
+		await ext.handlers.get("session_start")!({}, { sessionManager: { getSessionId: () => "no-credits" }, ui: { notify: vi.fn(), setStatus }, model: undefined });
+		await new Promise(resolve => setTimeout(resolve, 25));
+		expect(setStatus).not.toHaveBeenCalled();
+		expect(quotaRequests).toHaveLength(0);
 	});
 });

@@ -41,8 +41,13 @@
  *     "maxTokens": 64000,
  *     "tier": "balance",
  *     "client": "cli",
+ *     "credits": true,
  *     "debug": false
  *   }
+ *
+ * Credit usage: the footer shows remaining premium-interaction credits
+ * (refreshed after billed turns), and /copilot-credits reports the full
+ * breakdown (used/entitlement/remaining, plan, reset date).
  */
 
 import { randomUUID } from "node:crypto";
@@ -187,6 +192,8 @@ type Config = {
 	tier?: AutoModeTier;
 	/** Client identity on Copilot API calls: the native Copilot CLI (default) or VS Code Copilot Chat. */
 	client?: "cli" | "vscode";
+	/** Show remaining premium-interaction credits in the footer (default true). /copilot-credits always works. */
+	credits?: boolean;
 	debug?: boolean;
 	/**
 	 * Opt in to the Fusion High/Max review in RPC hosts (e.g. T3 Code), where Escape cannot cancel it.
@@ -325,6 +332,127 @@ async function ensureToken(): Promise<ResolvedToken | undefined> {
 	});
 
 	return tokenInflight;
+}
+
+// ---------------------------------------------------------------------------
+// Credit balance: premium-interaction credits of the signed-in account
+// ---------------------------------------------------------------------------
+
+/** Quota data of GET /copilot_internal/user — the same numbers VS Code shows. */
+type CreditQuota = { used: number; entitlement: number; remaining: number; percentRemaining: number; overagePermitted: boolean };
+type CreditSnapshot = { plan?: string; resetDate?: string; premium?: CreditQuota; chatUnlimited?: boolean; completionsUnlimited?: boolean };
+
+const CREDITS_CACHE_MS = 60_000;
+let creditsSnapshot: CreditSnapshot | undefined;
+let creditsFetchedAt = 0;
+let creditsInflight: Promise<CreditSnapshot | undefined> | undefined;
+
+function finiteNumber(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function parseCreditQuota(data: unknown): CreditQuota | undefined {
+	if (!data || typeof data !== "object") return undefined;
+	const d = data as Record<string, unknown>;
+	const used = finiteNumber(d.credits_used);
+	const entitlement = finiteNumber(d.entitlement);
+	const remaining = finiteNumber(d.remaining);
+	const percentRemaining = finiteNumber(d.percent_remaining);
+	if (used === undefined || entitlement === undefined || remaining === undefined || percentRemaining === undefined) return undefined;
+	return { used, entitlement, remaining, percentRemaining, overagePermitted: d.overage_permitted === true };
+}
+
+function parseCreditSnapshot(data: unknown): CreditSnapshot | undefined {
+	if (!data || typeof data !== "object") return undefined;
+	const snapshots = (data as Record<string, unknown>).quota_snapshots;
+	if (!snapshots || typeof snapshots !== "object") return undefined;
+	const byId = snapshots as Record<string, unknown>;
+	const snap: CreditSnapshot = {};
+	const plan = (data as Record<string, unknown>).copilot_plan;
+	if (typeof plan === "string") snap.plan = plan;
+	const reset = (data as Record<string, unknown>).quota_reset_date;
+	if (typeof reset === "string") snap.resetDate = reset;
+	const premium = parseCreditQuota(byId.premium_interactions);
+	if (premium) snap.premium = premium;
+	if (byId.chat && typeof byId.chat === "object") snap.chatUnlimited = (byId.chat as Record<string, unknown>).unlimited === true;
+	if (byId.completions && typeof byId.completions === "object") snap.completionsUnlimited = (byId.completions as Record<string, unknown>).unlimited === true;
+	return snap;
+}
+
+/**
+ * Credit usage of the signed-in Copilot account. The quota endpoint lives on
+ * api.github.com and wants the stored GitHub OAuth token (the short-lived
+ * Copilot API token is rejected there), so this is separate from ensureToken().
+ * Cached briefly so per-turn refreshes never hammer the endpoint; failures are
+ * soft and only aggregate numbers are ever logged.
+ */
+async function fetchCredits(fresh = false): Promise<CreditSnapshot | undefined> {
+	if (!fresh && creditsSnapshot && Date.now() - creditsFetchedAt < CREDITS_CACHE_MS) return creditsSnapshot;
+	if (creditsInflight) return creditsInflight;
+	creditsInflight = (async () => {
+		const creds = await readCreds();
+		if (!creds?.refresh) {
+			log("credits: no stored GitHub OAuth token for the quota endpoint");
+			return undefined;
+		}
+		const res = await fetch("https://api.github.com/copilot_internal/user", {
+			headers: {
+				Accept: "application/json",
+				Authorization: `Bearer ${creds.refresh}`,
+				"X-GitHub-Api-Version": "2025-04-01",
+				...clientProfile.github,
+			},
+			signal: AbortSignal.timeout(AUTO_TIMEOUT_MS),
+		}).catch(() => undefined);
+		if (!res || !res.ok) {
+			log(`credits fetch non-ok: ${res?.status}`);
+			return undefined;
+		}
+		const snap = parseCreditSnapshot(await res.json().catch(() => undefined));
+		if (snap) {
+			creditsSnapshot = snap;
+			creditsFetchedAt = Date.now();
+			log(`credits: used=${snap.premium?.used ?? "?"} remaining=${snap.premium?.remaining ?? "?"} of=${snap.premium?.entitlement ?? "?"} reset=${snap.resetDate ?? "?"}`);
+		}
+		return snap;
+	})().finally(() => {
+		creditsInflight = undefined;
+	});
+	return creditsInflight;
+}
+
+function creditsStatusText(s: CreditSnapshot | undefined): string | undefined {
+	const p = s?.premium;
+	if (!p) return undefined;
+	return `credits: ${Math.round(p.percentRemaining)}% left (${p.remaining.toLocaleString("en-US")}/${p.entitlement.toLocaleString("en-US")})`;
+}
+
+function creditsReport(s: CreditSnapshot): string {
+	const lines: string[] = [];
+	if (s.plan) lines.push(`Copilot plan: ${s.plan}`);
+	const p = s.premium;
+	if (p) {
+		lines.push(`Credits used: ${p.used.toLocaleString("en-US")} of ${p.entitlement.toLocaleString("en-US")} (${Math.round(p.percentRemaining)}% left)`);
+		lines.push(`Credits remaining: ${p.remaining.toLocaleString("en-US")}${p.overagePermitted ? " (overage permitted)" : ""}`);
+	} else {
+		lines.push("Credits: not metered for this account");
+	}
+	if (s.chatUnlimited) lines.push("Chat requests: unlimited");
+	if (s.completionsUnlimited) lines.push("Code completions: unlimited");
+	if (s.resetDate) lines.push(`Allowance resets: ${s.resetDate}`);
+	return lines.join("\n");
+}
+
+/** Best-effort footer refresh after billed turns; fire-and-forget at call sites. */
+async function refreshCreditsStatus(): Promise<void> {
+	if (config.credits === false) return;
+	try {
+		const snap = await fetchCredits();
+		const text = creditsStatusText(snap);
+		if (text) uiStatus?.("copilot-credits", text);
+	} catch {
+		// Best-effort: never throw into the host.
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1122,6 +1250,7 @@ function streamRouted(model: Model<Api>, context: Context, options: SimpleStream
 			// assume its token works for arbitrary catalog models or retry without it.
 			const inner = delegateStream(target, context, options, auth.token, decision.sessionToken, fusion);
 			for await (const event of inner) push(event);
+			void refreshCreditsStatus();
 			out.end();
 		} catch (e) {
 			await fail(e instanceof Error ? e.message : String(e));
@@ -1340,6 +1469,7 @@ function streamPlannedFusion(model: Model<Api>, context: Context, options: Simpl
 			if (event.type === "done") { ok = true; stopReason = event.message.stopReason; }
 			if (event.type === "error") ok = false;
 		}
+		void refreshCreditsStatus();
 		return { ok, stopReason };
 	};
 
@@ -1822,6 +1952,21 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		});
 	}
 
+	// /copilot-credits: fresh credit usage for the signed-in account.
+	pi.registerCommand("copilot-credits", {
+		description: "Show Copilot credit usage and remaining",
+		handler: async (_args, ctx) => {
+			const snap = await fetchCredits(true);
+			if (!snap) {
+				ctx.ui.notify("Copilot credits unavailable: no stored Copilot OAuth login, or the quota endpoint failed. Run /login and select GitHub Copilot.", "warning");
+				return;
+			}
+			const status = creditsStatusText(snap);
+			if (status) ctx.ui.setStatus("copilot-credits", status);
+			ctx.ui.notify(creditsReport(snap), "info");
+		},
+	});
+
 	// Capture UI helpers so streamSimple (which has no ctx) can surface the route.
 	const capture = (ctx: { ui?: { notify?: unknown; setStatus?: unknown } }) => {
 		const ui = ctx.ui as
@@ -1834,9 +1979,10 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		if (ui?.setStatus) uiStatus = (k, t) => ui.setStatus?.(k, t);
 	};
 
-	pi.on("session_start", async (_e, ctx) => {
+	pi.on("session_start", (_e, ctx) => {
 		clearPowerbarRoute(ctx.model);
 		capture(ctx as never);
+		void refreshCreditsStatus();
 	});
 	pi.on("model_select", async (event) => clearPowerbarRoute(event.model));
 	pi.on("session_shutdown", async () => { powerbarRoute = undefined; });

@@ -431,6 +431,10 @@ Create `~/.pi/agent/github-copilot-auto.json` (all fields optional):
   // "vscode" — the VS Code Copilot Chat profile (vscode-chat).
   "client": "cli",
 
+  // Show remaining premium-interaction credits in the footer after billed
+  // turns (default true). The /copilot-credits command always works.
+  "credits": true,
+
   // Opt in to the Fusion High/Max review in RPC hosts (e.g. T3 Code):
   // "ask" (fix dialog), "always" or "never" run the repair. Unset: review skipped in RPC.
   "rpcFix": "ask",
@@ -447,7 +451,37 @@ Create `~/.pi/agent/github-copilot-auto.json` (all fields optional):
 | `tier` | string | Default tier for the bare `auto` model (default `balance`; legacy `balanced` accepted). |
 | `client` | string | Client identity on Copilot API calls: `cli` (native Copilot CLI, default) or `vscode` (VS Code Copilot Chat). |
 | `rpcFix` | string | Opt in to the review in RPC hosts: `ask` shows the fix dialog, `always` runs the repair, `never` keeps the draft. Use `always` or `never` for unattended runs. Unset: no review in RPC. |
+| `credits` | boolean | Show remaining premium-interaction credits in the footer (default `true`). `/copilot-credits` always works. |
 | `debug` | boolean | Enable the debug log. |
+
+## Credit usage
+
+The footer shows the account's remaining premium-interaction credits, refreshed
+at session start and after billed turns:
+
+```text
+credits: 93% left (27,978/30,000)
+```
+
+`/copilot-credits` fetches a fresh snapshot and reports the full breakdown —
+plan, credits used of entitlement, remaining, overage, chat/completions status
+and the allowance reset date:
+
+```text
+Copilot plan: business
+Credits used: 2,022 of 30,000 (93% left)
+Credits remaining: 27,978 (overage permitted)
+Chat requests: unlimited
+Code completions: unlimited
+Allowance resets: 2027-01-01
+```
+
+Usage is read from GitHub's own quota endpoint
+(`api.github.com/copilot_internal/user`) using the stored GitHub Copilot
+login's OAuth token — the same data VS Code shows. It is fetched at most once
+a minute; `/copilot-credits` always refreshes. Only aggregate numbers are ever
+logged. Set `"credits": false` to turn off the footer status; the command
+keeps working.
 
 ## Debugging
 
