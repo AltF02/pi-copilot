@@ -544,4 +544,8 @@ the plugin only runs the `/auto` router and delegates.
 
 ## License
 
-MIT (same as the original opencode plugin).
+EUPL‑1.2 (SPDX: `EUPL-1.2`) for this fork's contributions; the upstream MIT licence
+notices ([jgrumboe/pi-github-copilot-auto](https://github.com/jgrumboe/pi-github-copilot-auto),
+[m0wer/opencode-github-copilot-auto-model](https://github.com/m0wer/opencode-github-copilot-auto-model))
+are preserved in [LICENSE](LICENSE), as their terms require. See the provenance preamble
+at the top of that file.

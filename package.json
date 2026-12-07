@@ -11,7 +11,7 @@
     "auto-model",
     "ai"
   ],
-  "license": "MIT",
+  "license": "EUPL-1.2",
   "type": "module",
   "files": [
     "index.ts",
