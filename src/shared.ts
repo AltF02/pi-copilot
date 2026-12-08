@@ -193,6 +193,8 @@ export type CopilotCreds = {
 	access?: string; // short-lived Copilot API token
 	expires?: number; // ms epoch
 	enterpriseUrl?: string;
+	/** Model ids this account can route to (kept fresh by pi); bounds the Auto pool. */
+	availableModelIds?: string[];
 };
 
 export type ResolvedToken = { token: string; baseUrl: string; expires: number };

@@ -38,6 +38,7 @@ import {
 	MODEL_ID,
 	normalizeTier,
 	PROVIDER_ID,
+	readCreds,
 	SELECTABLE_TIERS,
 	SESSION_REFRESH_SKEW_MS,
 	SOURCE_PROVIDER,
@@ -46,6 +47,33 @@ import { capture, ui as uiHelpers } from "./ui.js";
 
 /** Fusion levels the account's `/meta` metadata offers (startup snapshot). */
 type FusionAvailability = { standard: boolean; high: boolean; max: boolean };
+
+/** Startup `/meta` discovery: Fusion entitlement + the router pool's context bound. */
+type MetaDiscovery = { fusion: FusionAvailability; poolContextWindow: number | undefined };
+
+/**
+ * The smallest prompt cap (`capabilities.limits.max_prompt_tokens`) across the
+ * models the account can actually route to (auth.json's `availableModelIds`
+ * intersected with the catalog). This is the honest context window for the
+ * static `auto` shell models: the router may pick any pool model per prompt,
+ * so the smallest real request limit binds. `capabilities.limits` are request
+ * limits — the `token_prices` tiers in the same catalog are pricing
+ * boundaries, not caps.
+ */
+function poolContextWindowFromMeta(meta: unknown, availableIds: ReadonlySet<string>): number | undefined {
+	const models = (meta as { models?: { data?: unknown } } | undefined)?.models?.data;
+	if (!Array.isArray(models) || models.length === 0 || availableIds.size === 0) return undefined;
+	const caps: number[] = [];
+	for (const m of models) {
+		if (!m || typeof m !== "object") continue;
+		const entry = m as { id?: unknown; capabilities?: { limits?: { max_prompt_tokens?: unknown } } };
+		if (typeof entry.id !== "string" || !availableIds.has(entry.id)) continue;
+		const cap = entry.capabilities?.limits?.max_prompt_tokens;
+		if (typeof cap === "number" && Number.isFinite(cap) && cap > 0) caps.push(cap);
+	}
+	if (!caps.length) return undefined;
+	return Math.min(...caps);
+}
 
 /** Check Standard availability and the provider's Fusion presentation signal. */
 function fusionTiersFromMeta(data: unknown): FusionAvailability {
@@ -77,11 +105,12 @@ type PlannedFusionLevel = keyof typeof FUSION_MODES;
 // A startup snapshot only: /reload (or restart) discovers entitlement changes.
 let fusionAvailability: FusionAvailability = { standard: false, high: false, max: false };
 
-async function discoverFusion(): Promise<FusionAvailability> {
-	const none = { standard: false, high: false, max: false };
+async function discoverFusion(): Promise<MetaDiscovery> {
+	const none: FusionAvailability = { standard: false, high: false, max: false };
+	const fallback: MetaDiscovery = { fusion: none, poolContextWindow: undefined };
 	try {
 		const auth = await ensureToken();
-		if (!auth) return none;
+		if (!auth) return fallback;
 		const res = await fetch(`${auth.baseUrl}/meta`, {
 			method: "GET",
 			headers: { ...capiHeaders(auth.token), Accept: "application/json", "X-GitHub-Api-Version": COPILOT_META_API_VERSION },
@@ -90,15 +119,20 @@ async function discoverFusion(): Promise<FusionAvailability> {
 		if (!res.ok) {
 			// Never log authenticated response bodies or credentials.
 			log(`Fusion metadata unavailable: HTTP ${res.status}`);
-			return none;
+			return fallback;
 		}
-		const found = fusionTiersFromMeta(await res.json());
+		const meta = await res.json();
+		const creds = await readCreds();
+		const poolContextWindow = poolContextWindowFromMeta(meta, new Set(creds?.availableModelIds ?? []));
+		const found = fusionTiersFromMeta(meta);
 		log(`Fusion metadata: standard=${found.standard} high=${found.high} max=${found.max}`);
-		return found;
+		const advertised = config.contextWindow ?? poolContextWindow ?? 200000;
+		log(`auto pool: advertised context window ${advertised}${poolContextWindow ? ` (min catalog prompt cap of the account pool)` : " (default; catalog pool unavailable)"}`);
+		return { fusion: found, poolContextWindow };
 	} catch {
 		// Fail closed for Fusion, without breaking classic Auto or extension loading.
 		log("Fusion metadata unavailable (request or parsing failed)");
-		return none;
+		return fallback;
 	}
 }
 
@@ -1442,17 +1476,24 @@ function streamFusion(model: Model<Api>, context: Context, options?: SimpleStrea
 // Extension wiring: providers and conversation-scoped event handlers
 // ---------------------------------------------------------------------------
 
-const autoModel = (id: string, name: string) => ({
-	id,
-	name,
-	reasoning: true,
-	input: ["text", "image"] as ("text" | "image")[],
-	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-	contextWindow: config.contextWindow ?? 200000,
-	maxTokens: config.maxTokens ?? 64000,
-});
-
 export async function registerAutoProviders(pi: ExtensionAPI): Promise<void> {
+	// Async factory discovery completes before startup/model selection (including
+	// --list-models and resume). Do not advertise an unverified entitlement.
+	// The advertised context window is the honest one for the shell models: an
+	// explicit config value wins, else the pool's minimum catalog prompt cap.
+	const discovery = await discoverFusion();
+	fusionAvailability = discovery.fusion;
+	const contextWindow = config.contextWindow ?? discovery.poolContextWindow ?? 200000;
+	const autoModel = (id: string, name: string) => ({
+		id,
+		name,
+		reasoning: true,
+		input: ["text", "image"] as ("text" | "image")[],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow,
+		maxTokens: config.maxTokens ?? 64000,
+	});
+
 	pi.registerProvider(PROVIDER_ID, {
 		name: "GitHub Copilot (Auto)",
 		baseUrl: "https://api.individual.githubcopilot.com",
@@ -1469,9 +1510,6 @@ export async function registerAutoProviders(pi: ExtensionAPI): Promise<void> {
 		],
 	});
 
-	// Async factory discovery completes before startup/model selection (including
-	// --list-models and resume). Do not advertise an unverified entitlement.
-	fusionAvailability = await discoverFusion();
 	const fusionModels = [
 		...(fusionAvailability.standard ? [autoModel(FUSION_MODEL_ID, "Standard")] : []),
 		...(fusionAvailability.high ? [autoModel("high", "High")] : []),

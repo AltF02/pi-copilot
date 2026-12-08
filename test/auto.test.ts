@@ -253,6 +253,51 @@ describe("Auto router cancellation", () => {
 	});
 });
 
+describe("Auto pool context window", () => {
+	function poolMeta(models: unknown[]) {
+		metaResponse = { auto: { tiers: [
+			{ id: "balance", type: "auto", status: { enabled: true, tier_picker_enabled: true } },
+		] }, models: { data: models } };
+	}
+
+	it("advertises the pool's minimum catalog prompt cap", async () => {
+		poolMeta([
+			{ id: "claude-haiku-4.5", capabilities: { limits: { max_prompt_tokens: 136000 } } },
+			{ id: "gpt-6-luna", capabilities: { limits: { max_prompt_tokens: 872000 } } },
+		]);
+		authFile.extra = { availableModelIds: ["gpt-6-luna", "claude-haiku-4.5", "claude-opus-5.5"] };
+		const ext = await loadExtension();
+		expect(ext.models.find(m => m.id === "auto-balance")!.contextWindow).toBe(136000);
+	});
+
+	it("ignores catalog models outside the account's pool", async () => {
+		poolMeta([
+			{ id: "gpt-3.5-turbo", capabilities: { limits: { max_prompt_tokens: 16384 } } },
+			{ id: "gpt-6-luna", capabilities: { limits: { max_prompt_tokens: 872000 } } },
+		]);
+		authFile.extra = { availableModelIds: ["gpt-6-luna"] };
+		const ext = await loadExtension();
+		expect(ext.models.find(m => m.id === "auto")!.contextWindow).toBe(872000);
+	});
+
+	it("falls back to 200000 without a catalog or pool list", async () => {
+		const ext = await loadExtension();
+		expect(ext.models.find(m => m.id === "auto")!.contextWindow).toBe(200000);
+	});
+
+	it("lets an explicit config override the derived window", async () => {
+		poolMeta([{ id: "gpt-6-luna", capabilities: { limits: { max_prompt_tokens: 872000 } } }]);
+		authFile.extra = { availableModelIds: ["gpt-6-luna"] };
+		const dir = mkdtempSync(path.join(tmpdir(), "pi-copilot-home-"));
+		tempDirs.push(dir);
+		mkdirSync(path.join(dir, ".pi", "agent"), { recursive: true });
+		writeFileSync(path.join(dir, ".pi", "agent", "pi-copilot.json"), JSON.stringify({ contextWindow: 150000 }));
+		home.dir = dir;
+		const ext = await loadExtension();
+		expect(ext.models.find(m => m.id === "auto")!.contextWindow).toBe(150000);
+	});
+});
+
 describe("Fusion Standard entitlement discovery", () => {
 	it("checks /meta before advertising Standard, without routing or generating", async () => {
 		const ext = await loadExtension();

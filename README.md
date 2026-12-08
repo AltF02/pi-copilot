@@ -420,8 +420,11 @@ Create `~/.pi/agent/pi-copilot.json` (all fields optional):
 ```jsonc
 {
   // The auto picker entry advertises these limits to pi's context manager.
-  // Keep contextWindow conservative if your pool mixes 200K and 1M models.
-  "contextWindow": 200000,
+  // Left unset, contextWindow is derived at startup from the Copilot catalog:
+  // the smallest prompt cap across the account's routable pool (honest, since
+  // the router can pick any pool model per prompt). Set it to override — e.g.
+  // 1000000 if you accept failed requests when the router lands on a
+  // small-context model.
   "maxTokens": 64000,
 
   // Default routing tier for the bare `auto` model:
@@ -451,7 +454,7 @@ Create `~/.pi/agent/pi-copilot.json` (all fields optional):
 
 | Option | Type | Description |
 |--------|------|-------------|
-| `contextWindow` | number | Context window advertised for the `auto` entries (default 200000). |
+| `contextWindow` | number | Context window advertised for the `auto` entries. Default: derived from the Copilot catalog — the minimum `capabilities.limits.max_prompt_tokens` of the account's routable pool (auth.json `availableModelIds` ∩ catalog; e.g. 136000 when the efficiency tier can land on claude-haiku-4.5). Falls back to 200000 when the catalog or pool list is unavailable. Note: `token_prices` tiers in the catalog are pricing boundaries, not request limits. |
 | `maxTokens` | number | Max output tokens advertised for the `auto` entries (default 64000). |
 | `tier` | string | Default tier for the bare `auto` model (default `balance`; legacy `balanced` accepted). |
 | `client` | string | Client identity on Copilot API calls: `cli` (native Copilot CLI, default) or `vscode` (VS Code Copilot Chat). |
